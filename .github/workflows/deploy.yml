@@ -32,12 +32,12 @@ jobs:
       - name: Upload preview and publish after successful import
         env:
           GODADDY_PAT: ${{ secrets.GODADDY_PAT }}
-          APP_ID: ${{ vars.GODADDY_APP_ID }}
+          APP_ID: ${{ secrets.GODADDY_APP_ID }}
         shell: bash
         run: |
           set -euo pipefail
           : "${GODADDY_PAT:?Configure production secret GODADDY_PAT}"
-          : "${APP_ID:?Configure production variable GODADDY_APP_ID}"
+          : "${APP_ID:?Configure production secret GODADDY_APP_ID}"
           [[ "$APP_ID" =~ ^[A-Za-z0-9_-]+$ ]]
           base="https://api.godaddy.com/v1/hosting/apps/$APP_ID"
           auth="Authorization: Bearer $GODADDY_PAT"
