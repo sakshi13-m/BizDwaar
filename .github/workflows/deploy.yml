@@ -1,0 +1,81 @@
+name: Deploy Bizdwaar to GoDaddy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bizdwaar-godaddy-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Package application
+        run: |
+          zip -q -r bizdwaar-deploy.zip package.json package-lock.json vite.config.js client server shared dist -x '*/.env*' '*/node_modules/*' '*/.git/*'
+          unzip -tq bizdwaar-deploy.zip
+      - name: Upload preview and publish after successful import
+        env:
+          GODADDY_PAT: ${{ secrets.GODADDY_PAT }}
+          APP_ID: ${{ secrets.GODADDY_APP_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GODADDY_PAT:?Configure production secret GODADDY_PAT}"
+          : "${APP_ID:?Configure production secret GODADDY_APP_ID}"
+          [[ "$APP_ID" =~ ^[A-Za-z0-9_-]+$ ]]
+          base="https://api.godaddy.com/v1/hosting/apps/$APP_ID"
+          auth="Authorization: Bearer $GODADDY_PAT"
+          request() {
+            curl --fail --silent --show-error --max-time 120 -H "$auth" "$@"
+          }
+          wait_for() {
+            local url="$1" status
+            for ((i=0; i<60; i++)); do
+              status=$(request "$url" | jq -er '.status')
+              echo "Operation status: $status"
+              case "$status" in
+                COMPLETED) return 0 ;;
+                FAILED|CANCELLED|CANCELED) return 1 ;;
+              esac
+              sleep 10
+            done
+            echo "Operation timed out; inspect GoDaddy before retrying." >&2
+            return 1
+          }
+          import_id=$(request -X POST "$base/imports" -F 'file=@bizdwaar-deploy.zip' | jq -er '.importId')
+          wait_for "$base/imports/$import_id"
+          deployment_id=$(request -X POST "$base/deployments" -H 'Content-Type: application/json' -d '{}' | jq -er '.deploymentId')
+          wait_for "$base/deployments/$deployment_id"
+      - name: Verify production SEO and health
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ((i=0; i<12; i++)); do
+            if curl -fsS --max-time 20 https://bizdwaar.in/api/health | jq -e '.status == "ok"' >/dev/null &&
+               curl -fsS --max-time 20 -D sitemap.headers -o sitemap.xml https://bizdwaar.in/sitemap.xml &&
+               grep -qi '^content-type: application/xml' sitemap.headers &&
+               python3 -c 'import xml.etree.ElementTree as E; assert E.parse("sitemap.xml").getroot().tag == "{http://www.sitemaps.org/schemas/sitemap/0.9}urlset"' &&
+               curl -fsS --max-time 20 https://bizdwaar.in/robots.txt | grep -Fx 'Sitemap: https://bizdwaar.in/sitemap.xml'; then
+              echo "Production health and SEO checks passed."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Production verification failed; inspect deployment and site." >&2
+          exit 1
