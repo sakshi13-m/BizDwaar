@@ -42,26 +42,50 @@ jobs:
           base="https://api.godaddy.com/v1/hosting/apps/$APP_ID"
           auth="Authorization: Bearer $GODADDY_PAT"
           request() {
-            curl --fail --silent --show-error --max-time 120 -H "$auth" "$@"
+            local method="$1" label="$2" url="$3"
+            shift 3
+            local body code rc=0
+            body=$(mktemp)
+            local -a retry=()
+            if [[ "$method" == GET ]]; then
+              retry=(--retry 4 --retry-delay 3 --retry-max-time 90)
+            fi
+            echo "GoDaddy: $label ($method)" >&2
+            code=$(curl --silent --show-error --connect-timeout 15 --max-time 120 "${retry[@]}" -X "$method" -H "$auth" -o "$body" -w '%{http_code}' "$url" "$@") || rc=$?
+            if [[ "$rc" != 0 || ! "$code" =~ ^2[0-9][0-9]$ ]]; then
+              echo "::error::GoDaddy $label failed (HTTP $code, curl exit $rc)" >&2
+              # Log only validated diagnostic identifiers, never raw response bodies or URLs.
+              jq -r '[(.error.correlationId // .correlationId // empty), (.error.name // .name // empty)] | .[] | strings | select(test("^[A-Za-z0-9_.:-]{1,128}$"))' "$body" 2>/dev/null >&2 || true
+              rm -f "$body"
+              if [[ "$method" != GET ]]; then
+                echo "Write outcome may be uncertain. Inspect GoDaddy preview/deployment status before rerunning; no automatic write retry." >&2
+              fi
+              return 1
+            fi
+            cat "$body"
+            rm -f "$body"
           }
           wait_for() {
-            local url="$1" status
+            local label="$1" url="$2" status
             for ((i=0; i<60; i++)); do
-              status=$(request "$url" | jq -er '.status')
-              echo "Operation status: $status"
+              status=$(request GET "$label" "$url" | jq -er '.status')
+              echo "$label status: $status"
               case "$status" in
                 COMPLETED) return 0 ;;
-                FAILED|CANCELLED|CANCELED) return 1 ;;
+                FAILED|CANCELLED|CANCELED|ERROR) return 1 ;;
               esac
               sleep 10
             done
-            echo "Operation timed out; inspect GoDaddy before retrying." >&2
+            echo "$label timed out; inspect GoDaddy before retrying." >&2
             return 1
           }
-          import_id=$(request -X POST "$base/imports" -F 'file=@bizdwaar-deploy.zip' | jq -er '.importId')
-          wait_for "$base/imports/$import_id"
-          deployment_id=$(request -X POST "$base/deployments" -H 'Content-Type: application/json' -d '{}' | jq -er '.deploymentId')
-          wait_for "$base/deployments/$deployment_id"
+          request GET "application status preflight" "$base/status" | jq -e 'type == "object"' >/dev/null
+          echo "GoDaddy connectivity check passed."
+          import_id=$(request POST "source upload" "$base/imports" -F 'file=@bizdwaar-deploy.zip' | jq -er '.importId | strings | select(test("^[A-Za-z0-9_-]+$"))')
+          wait_for "source import" "$base/imports/$import_id"
+          request GET "application status after import" "$base/status" | jq -e 'type == "object"' >/dev/null
+          deployment_id=$(request POST "production publish" "$base/deployments" -H 'Content-Type: application/json' -d '{}' | jq -er '.deploymentId | strings | select(test("^[A-Za-z0-9_-]+$"))')
+          wait_for "production deployment" "$base/deployments/$deployment_id"
       - name: Verify production SEO and health
         shell: bash
         run: |
