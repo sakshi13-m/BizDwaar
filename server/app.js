@@ -8,6 +8,7 @@ import ownerRouter from './routes/owner.js'
 import authRouter from './routes/auth.js'
 import publicRouter from './routes/public.js'
 import enquiryRouter from './routes/enquiry.js'
+import { mountSeoRoutes } from './routes/seo.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -62,10 +63,11 @@ export function createApp({ serveClient = true } = {}) {
 
   // Serve React build when dist/ exists (production and GoDaddy hosting)
   const distDir = path.resolve(__dirname, '..', 'dist')
+  mountSeoRoutes(app, serveClient && existsSync(distDir) ? path.join(distDir, 'index.html') : null)
   if (serveClient && existsSync(distDir)) {
     app.use(express.static(distDir))
     app.get('*', (req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'))
+      res.set('X-Robots-Tag', 'noindex').status(404).sendFile(path.join(distDir, 'index.html'))
     })
   }
 
